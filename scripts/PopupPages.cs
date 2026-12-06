@@ -706,6 +706,7 @@ namespace AtkBatteryTray {
             var feedback=owner.GetFeedback();bool failure=false;
             if(String.IsNullOrEmpty(notice)&&nav.Page==PopupPage.Audio&&!String.IsNullOrEmpty(feedback.AudioFailure)){notice=feedback.AudioFailure;failure=true;}
             if(String.IsNullOrEmpty(notice)&&nav.Page==PopupPage.Audio&&feedback.ShowPendingHints&&(!String.IsNullOrEmpty(feedback.PendingOutput)||feedback.MicrophonePending))notice="等待Windows确认…";
+            if(String.IsNullOrEmpty(notice)&&nav.Page==PopupPage.Audio&&owner.Audio!=null)notice=owner.Audio.BindingNotice;
             if(String.IsNullOrEmpty(notice))notice=nav.Page==PopupPage.Bindings||nav.Page==PopupPage.PickBinding?"绑定只改变按钮目标，不切换当前音源":nav.Page==PopupPage.Audio?"静音状态来自Windows麦克风端点":"";
             VisualDesign.DrawLabel(g,notice,new RectangleF(13,size.Height-(VisualDesign.LargeFont?28:25),size.Width-26,VisualDesign.LargeFont?22:20),VisualDesign.SubtitleFontSize,false,failure?ThemePalette.LevelColor(10,dark):muted,StringAlignment.Near);
         }

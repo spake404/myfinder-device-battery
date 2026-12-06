@@ -73,7 +73,8 @@ namespace AtkBatteryTray {
                 (audio!=null&&audio.OutputRolesDiffer?"\n媒体输出："+UiState.EndpointName(audio,audio.MultimediaOutputId):"");
             refreshDevices.Enabled=true;
             status.ForeColor=audio!=null&&!String.IsNullOrEmpty(audio.Error)?Color.Firebrick:SystemColors.ControlText;
-            status.Text=audio!=null&&!String.IsNullOrEmpty(audio.Error)?"读取失败："+audio.Error:"绑定设备与当前输出可以不同；点击卡片按钮才切换。";
+            status.Text=audio!=null&&!String.IsNullOrEmpty(audio.Error)?"音频操作失败："+audio.Error:
+                (audio==null?null:audio.BindingNotice)??"绑定设备与当前输出可以不同；点击卡片按钮才切换。";
         }
         public void AudioUpdated() {
             if(speaker.DroppedDown||headset.DroppedDown||microphone.DroppedDown){pendingList=true;return;}

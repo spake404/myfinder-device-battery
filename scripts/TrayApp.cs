@@ -221,7 +221,7 @@ namespace AtkBatteryTray {
                 var controls=ControlsForPage();var target=PopupPages.Hit(controls,point);int next=target==null?-1:target.Id;
                 var tipTarget=target??controls.Find(delegate(PopupControl c){return c.VisibleRect.Contains(point);});
                 string tip=tipTarget==null?null:tipTarget.Text+(String.IsNullOrEmpty(tipTarget.Value)?"":"："+tipTarget.Value)+(String.IsNullOrEmpty(tipTarget.Detail)?"":"\n"+tipTarget.Detail);
-                if(navigation.Page!=PopupPage.Main&&point.Y>targetSize.Height-28){var feedback=owner.GetFeedback();tip=feedback.AudioFailure??feedback.DpiFailure??navigation.Notice;}
+                if(navigation.Page!=PopupPage.Main&&point.Y>targetSize.Height-28){var feedback=owner.GetFeedback();tip=feedback.AudioFailure??feedback.DpiFailure??navigation.Notice??(navigation.Page==PopupPage.Audio&&owner.Audio!=null?owner.Audio.BindingNotice:null);}
                 if(next!=hoverAction||tip!=lastHoverTip){
                     hoverAction=next;hoverStage=next>=10&&next<18?next-10:-1;hoverAudio=next>=100&&next<=102?next-100:-1;hoverRefresh=next==0;hoverSettings=next==1;
                     lastHoverTip=tip;controlTip.SetToolTip(this,tip);Invalidate();
@@ -871,7 +871,7 @@ namespace AtkBatteryTray {
             if(owner.Dpi!=null){visible.Append('|').Append(owner.Dpi.ActiveStage);foreach(var stage in owner.Dpi.Stages)visible.Append('|').Append(stage.XDpi).Append('/').Append(stage.YDpi);}
             visible.Append('|').Append(headsetProgress.ToString("F4",System.Globalization.CultureInfo.InvariantCulture));
             if(displayHeadset!=null)visible.Append('|').Append(displayHeadset.Connected).Append('|').Append(displayHeadset.ConnectionVerified).Append('|').Append(displayHeadset.Percent).Append('|').Append(displayHeadset.Charging);
-            if(displayAudio!=null)visible.Append('|').Append(displayAudio.ActiveOutput).Append('|').Append(UiState.CurrentOutputName(displayAudio)).Append('|').Append(displayAudio.MicrophoneMuted).Append('|').Append(displayAudio.SpeakerAvailable).Append('|').Append(displayAudio.HeadsetAvailable).Append('|').Append(displayAudio.Error);
+            if(displayAudio!=null)visible.Append('|').Append(displayAudio.ActiveOutput).Append('|').Append(UiState.CurrentOutputName(displayAudio)).Append('|').Append(displayAudio.MicrophoneMuted).Append('|').Append(displayAudio.SpeakerAvailable).Append('|').Append(displayAudio.HeadsetAvailable).Append('|').Append(displayAudio.Error).Append('|').Append(displayAudio.BindingNotice);
             visible.Append('|').Append(hoverAudio);
             visible.Append('|').Append(hoverSettings).Append('|').Append(feedback.Key);
             var preferences=DeviceSettings.Current;
@@ -1462,6 +1462,7 @@ namespace AtkBatteryTray {
                     ",\"speakerAvailable\":"+(Audio!=null&&Audio.SpeakerAvailable?"true":"false")+
                     ",\"volumePercent\":"+(Audio!=null&&Audio.OutputVolumePercent.HasValue?Audio.OutputVolumePercent.Value.ToString():"null")+
                     ",\"microphoneMuted\":"+(Audio!=null&&Audio.MicrophoneMuted.HasValue?Audio.MicrophoneMuted.Value.ToString().ToLower():"null")+
+                    ",\"bindingNotice\":\""+Escape(Audio==null?"":SafeDiagnostic.Clean(Audio.BindingNotice))+"\""+
                     ",\"error\":\""+Escape(Audio==null?"":SafeDiagnostic.Clean(Audio.Error))+"\"},\"universalReady\":"+GenericReady.ToString().ToLower()+",\"universalDeviceCount\":"+WirelessDevices.Length+",\"universalError\":\""+Escape(GenericError)+"\",\"readerHealth\":\""+Escape(GenericHealthSummary)+"\",\"readerFailures\":"+GenericFailureCount+",\"readerIdle\":"+GenericIdleCount+",\"audioReconcilePending\":"+audioNeedsReconcile.ToString().ToLower()+
                     ",\"genericDpi\":{\"busy\":"+(wirelessDpiInFlight!=null).ToString().ToLower()+",\"pendingCount\":"+pendingWirelessDpi.Count+",\"reconcilePending\":"+wirelessDpiNeedsReconcile.ToString().ToLower()+
                     ",\"lastRequestedDpi\":"+(lastWirelessDpiResult==null?"null":lastWirelessDpiResult.RequestedDpi.ToString())+",\"lastConfirmedDpi\":"+(lastWirelessDpiResult!=null&&lastWirelessDpiResult.ConfirmedDpi.HasValue?lastWirelessDpiResult.ConfirmedDpi.Value.ToString():"null")+
@@ -1669,6 +1670,8 @@ namespace AtkBatteryTray {
             text+="\r\n"+DevicePackDiagnostic;
             if(!String.IsNullOrEmpty(ErrorMessage))text+="\r\n鼠标读取："+SafeDiagnostic.Clean(ErrorMessage);
             if(!String.IsNullOrEmpty(DpiError))text+="\r\nDPI读取："+SafeDiagnostic.Clean(DpiError);
+            if(Audio!=null&&!String.IsNullOrEmpty(Audio.BindingNotice))text+="\r\n音频绑定："+Audio.BindingNotice;
+            if(Audio!=null&&!String.IsNullOrEmpty(Audio.Error))text+="\r\n音频操作失败："+Audio.Error;
             foreach(var device in WirelessDevices)text+="\r\n"+device.Kind+"："+WirelessLayout.View(device).Tooltip+(device.ModelSource=="pack"?" | 来自数据包，待验证":"");
             text+="\r\n通用读取："+(GenericReady?"已就绪":GenericScanning?"识别中":"尚未就绪")+"\r\n读取健康："+(GenericError??GenericHealthSummary??GenericIdleSummary??"正常");foreach(var item in GenericHealth)if(item.State!="ok"&&item.State!="no_devices")text+="\r\n"+item.Provider+"："+item.State+" / "+item.ErrorCode;
             text+="\r\n未取得电量的设备（可能未适配，也可能正在休眠）";
@@ -1770,7 +1773,7 @@ namespace AtkBatteryTray {
                         else {
                             audioNeedsReconcile=true;ClearPendingAudioCommands();pendingAudioRefresh|=wasWrite;
                             if(String.IsNullOrEmpty(result.Error))result.Error="音频状态未确认。";
-                            audioActionFailure=result.Error;audioFailureAt=DateTime.UtcNow;
+                            if(wasWrite){audioActionFailure=result.Error;audioFailureAt=DateTime.UtcNow;}
                         }
                         if(audioEvents!=null)audioEvents.SetMicrophoneTarget(result.MicrophoneId);
                     }

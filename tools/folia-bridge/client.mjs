@@ -15,6 +15,7 @@ export default function activate(folium) {
     let lastStateJson = '';
     let lastLyricsJson = '';
     let lastQueueJson = '';
+    let lastQueueData = null;
     let lastPlaylistsJson = '';
     const normalizeLines = (rawLines) => {
         if (!Array.isArray(rawLines)) return [];
@@ -61,24 +62,72 @@ export default function activate(folium) {
     const pushQueue = () => {
         try {
             if (typeof folium.playback?.getQueue !== 'function') return;
-            const page = folium.playback.getQueue({ offset: 0, limit: 50 }) || {};
+            const probe = folium.playback.getQueue({ offset: 0, limit: 1 }) || {};
+            const probeIndex = Number(probe.currentIndex ?? -1);
+            const offset = probeIndex >= 40 ? Math.max(0, probeIndex - 20) : 0;
+            const page = folium.playback.getQueue({ offset, limit: 50 }) || {};
             const rawItems = Array.isArray(page.items) ? page.items : Array.isArray(page) ? page : [];
-            const items = rawItems.slice(0, 50).map((item, idx) => ({
-                index: Number.isInteger(item?.index) ? item.index : idx,
-                title: String(item?.title ?? item?.name ?? item?.song?.title ?? '未知曲目'),
-                artist: String(item?.artist ?? item?.song?.artist ?? ''),
-                current: Boolean(item?.current || item?.isCurrent),
-            }));
+            const items = rawItems.slice(0, 50).map((item, idx) => {
+                const index = Number.isInteger(item?.index) ? item.index : (offset + idx);
+                return {
+                    index,
+                    title: String(item?.title ?? item?.name ?? item?.song?.title ?? '未知曲目'),
+                    artist: String(item?.artist ?? item?.song?.artist ?? ''),
+                    current: Boolean(item?.current || item?.isCurrent || (probeIndex >= 0 && index === probeIndex)),
+                };
+            });
+            const currentIndex = Number.isInteger(page.currentIndex) ? page.currentIndex : (probeIndex >= 0 ? probeIndex : items.findIndex((x) => x.current));
+            const rawTotal = Number(page.total ?? page.totalCount ?? page.count ?? probe.total ?? probe.totalCount ?? probe.count ?? 0);
             const payload = {
                 items,
-                total: Number(page.total ?? items.length),
-                currentIndex: Number(page.currentIndex ?? items.findIndex((x) => x.current)),
+                total: Math.max(rawTotal, offset + items.length, currentIndex + 1),
+                currentIndex,
             };
+            lastQueueData = payload;
             const json = JSON.stringify(payload);
             if (json === lastQueueJson) return;
             lastQueueJson = json;
             folium.rpc.call(CH.queue, payload).catch(() => {});
         } catch {
+        }
+    };
+    const formatQueueTrack = (item) => {
+        if (!item) return '';
+        const title = String(item.title ?? item.name ?? item.song?.title ?? '').trim();
+        if (!title) return '';
+        const artist = String(item.artist ?? item.song?.artist ?? '').trim();
+        return artist ? `${title} - ${artist}` : title;
+    };
+    const resolveAdjacentTracks = (loop) => {
+        try {
+            if (typeof folium.playback?.getQueue !== 'function') return { prevTitle: '', nextTitle: '' };
+            const probe = folium.playback.getQueue({ offset: 0, limit: 1 }) || {};
+            const currentIndex = Number(probe.currentIndex ?? lastQueueData?.currentIndex ?? -1);
+            if (currentIndex < 0) return { prevTitle: '', nextTitle: '' };
+            const getTrackAt = (targetIdx) => {
+                if (targetIdx < 0) return '';
+                if (Array.isArray(lastQueueData?.items)) {
+                    const cached = lastQueueData.items.find((entry) => entry && entry.index === targetIdx);
+                    if (cached) return formatQueueTrack(cached);
+                }
+                const single = folium.playback.getQueue({ offset: targetIdx, limit: 1 }) || {};
+                const raw = Array.isArray(single.items) ? single.items[0] : (Array.isArray(single) ? single[0] : null);
+                return formatQueueTrack(raw);
+            };
+            let prevTitle = '';
+            if (currentIndex > 0) {
+                prevTitle = getTrackAt(currentIndex - 1);
+            } else if (loop !== 'off') {
+                const rawTotal = Number(probe.total ?? probe.totalCount ?? probe.count ?? lastQueueData?.total ?? 0);
+                if (rawTotal > 1) prevTitle = getTrackAt(rawTotal - 1);
+            }
+            let nextTitle = getTrackAt(currentIndex + 1);
+            if (!nextTitle && loop !== 'off' && currentIndex > 0) {
+                nextTitle = getTrackAt(0);
+            }
+            return { prevTitle, nextTitle };
+        } catch {
+            return { prevTitle: '', nextTitle: '' };
         }
     };
     const pushState = (force = false) => {
@@ -88,6 +137,7 @@ export default function activate(folium) {
             const loop = folium.playback.getLoopMode?.() || 'off';
             const position = Number(state.position || 0);
             const { currentLyric, nextLyric } = findActiveLyrics(position);
+            const { prevTitle, nextTitle } = resolveAdjacentTracks(loop);
             const song = state.song || {};
             const providerId = String(song.sourceRef?.providerId || song.providerId || '');
             const songId = String(song.sourceRef?.mediaId || song.id || '');
@@ -97,6 +147,8 @@ export default function activate(folium) {
                 title: String(state.song?.title || ''),
                 artist: String(state.song?.artist || ''),
                 album: String(state.song?.album || ''),
+                prevTitle,
+                nextTitle,
                 songId,
                 providerId,
                 coverUrl,
@@ -240,7 +292,10 @@ export default function activate(folium) {
         }
     });
     try {
-        folium.events.on('playback.queueChanged', () => pushQueue());
+        folium.events.on('playback.queueChanged', () => {
+            pushQueue();
+            pushState(true);
+        });
         folium.events.on('lyrics.loaded', () => {
             pushLyrics();
             pushState(true);

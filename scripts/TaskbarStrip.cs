@@ -35,6 +35,8 @@ namespace AtkBatteryTray {
             internal int Liked;
             internal int LoopMode;
             [MarshalAs(UnmanagedType.ByValTStr, SizeConst=128)] internal string Title;
+            [MarshalAs(UnmanagedType.ByValTStr, SizeConst=128)] internal string PrevTitle;
+            [MarshalAs(UnmanagedType.ByValTStr, SizeConst=128)] internal string NextTitle;
         }
 
         [DllImport(Library, ExactSpelling=true)]
@@ -82,6 +84,10 @@ namespace AtkBatteryTray {
             if(foliaMode>0) {
                 string song=foliaState==null||String.IsNullOrEmpty(foliaState.Title)?"":(foliaState.Title+(String.IsNullOrEmpty(foliaState.Artist)?"":" - "+foliaState.Artist));
                 if(song.Length>120)song=song.Substring(0,120);
+                string prevSong=foliaState==null||String.IsNullOrEmpty(foliaState.PrevTitle)?"":foliaState.PrevTitle;
+                if(prevSong.Length>120)prevSong=prevSong.Substring(0,120);
+                string nextSong=foliaState==null||String.IsNullOrEmpty(foliaState.NextTitle)?"":foliaState.NextTitle;
+                if(nextSong.Length>120)nextSong=nextSong.Substring(0,120);
                 int loop=foliaState==null?0:(foliaState.Loop=="all"?1:(foliaState.Loop=="one"?2:0));
                 folia=new FoliaReading {
                     Mode=foliaMode,
@@ -89,6 +95,8 @@ namespace AtkBatteryTray {
                     Liked=foliaState!=null&&foliaState.Liked?1:0,
                     LoopMode=loop,
                     Title=song,
+                    PrevTitle=prevSong,
+                    NextTitle=nextSong,
                 };
             } else {
                 folia=new FoliaReading();
@@ -125,7 +133,7 @@ namespace AtkBatteryTray {
         void Synchronize() {
             try {
                 if(!active&&!TaskbarCreate(Handle,ClickMessage,light))return;
-                string key=tooltip+"|"+light+"|"+badge+"|f:"+folia.Mode+":"+folia.Playing+":"+folia.Liked+":"+folia.LoopMode+":"+(folia.Title??"");
+                string key=tooltip+"|"+light+"|"+badge+"|f:"+folia.Mode+":"+folia.Playing+":"+folia.Liked+":"+folia.LoopMode+":"+(folia.Title??"")+":"+(folia.PrevTitle??"")+":"+(folia.NextTitle??"");
                 foreach(var reading in readings)key+="|"+reading.Kind+":"+reading.Percent+":"+reading.Flags+":"+reading.Label;
                 bool ready=true;
                 if(key!=lastKey){

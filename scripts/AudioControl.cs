@@ -18,6 +18,7 @@ namespace AtkBattery {
         public bool SpeakerAvailable;
         public bool HeadsetAvailable;
         public bool MicrophoneAvailable;
+        public string BindingNotice;
         public string Error;
         public DateTime TimestampUtc;
         public string SpeakerId;
@@ -92,9 +93,7 @@ namespace AtkBattery {
         public static AudioReading Read() {
             return OnAudioThread(delegate {
                 using (var session = new AudioSession()) {
-                    var result = ReadCore(session);
-                    result.OperationSucceeded = String.IsNullOrEmpty(result.Error);
-                    return result;
+                    return ReadCore(session);
                 }
             });
         }
@@ -110,19 +109,20 @@ namespace AtkBattery {
             return OnAudioThread(delegate {
                 using (var session = new AudioSession()) {
                     AudioReading before = ReadCore(session);
+                    if (!before.OperationSucceeded) return before;
                     string targetId = target == "speaker" ? before.SpeakerId : before.HeadsetId;
                     if (String.IsNullOrEmpty(targetId)) {
-                        before.Error = AddError(before.Error, "未找到唯一可用的目标音源，未更改默认设备。");
+                        before.Error = JoinMessages(before.Error, "未找到唯一可用的目标音源，未更改默认设备。");
                         before.OperationSucceeded = false;
                         return before;
                     }
                     if (expectedEndpointId!=null&&!SameId(targetId,expectedEndpointId)) {
-                        before.Error=AddError(before.Error,"音源绑定或设备已改变，未更改默认设备。");
+                        before.Error=JoinMessages(before.Error,"音源绑定或设备已改变，未更改默认设备。");
                         before.OperationSucceeded=false;
                         return before;
                     }
                     if (String.IsNullOrEmpty(before.ConsoleOutputId) || String.IsNullOrEmpty(before.MultimediaOutputId)) {
-                        before.Error = AddError(before.Error, "无法读取原默认音源，未更改默认设备。");
+                        before.Error = JoinMessages(before.Error, "无法读取原默认音源，未更改默认设备。");
                         before.OperationSucceeded = false;
                         return before;
                     }
@@ -140,11 +140,11 @@ namespace AtkBattery {
                             Check(policy.SetDefaultEndpoint(targetId, Role.Multimedia), "切换媒体音源");
                         }
                         AudioReading after = ReadCore(session);
+                        RequireSuccessfulRead(after);
                         if (!SameId(after.ConsoleOutputId, targetId) || !SameId(after.MultimediaOutputId, targetId))
                             throw new InvalidOperationException("默认音源切换后核验不一致。");
                         if (!SameId(before.CommunicationsOutputId, after.CommunicationsOutputId))
                             throw new InvalidOperationException("通讯默认音源发生意外变化。");
-                        after.OperationSucceeded = true;
                         return after;
                     } catch (Exception ex) {
                         string rollbackError = null;
@@ -153,9 +153,9 @@ namespace AtkBattery {
                         }
                         AudioReading after = ReadCore(session);
                         after.OperationSucceeded = false;
-                        after.Error = AddError(after.Error, Describe(ex));
+                        after.Error = JoinMessages(after.Error, Describe(ex));
                         if (attempted)
-                            after.Error = AddError(after.Error, rollbackError == null ? "已恢复原默认音源。" : rollbackError);
+                            after.Error = JoinMessages(after.Error, rollbackError == null ? "已恢复原默认音源。" : rollbackError);
                         return after;
                     } finally {
                         ReleaseCom(policyObject);
@@ -173,13 +173,14 @@ namespace AtkBattery {
             return OnAudioThread(delegate {
                 using (var session = new AudioSession()) {
                     AudioReading before = ReadCore(session);
+                    if (!before.OperationSucceeded) return before;
                     if (String.IsNullOrEmpty(before.MicrophoneId)) {
-                        before.Error = AddError(before.Error, "未找到唯一可用的麦克风，未更改静音状态。");
+                        before.Error = JoinMessages(before.Error, "未找到唯一可用的麦克风，未更改静音状态。");
                         before.OperationSucceeded = false;
                         return before;
                     }
                     if (expectedEndpointId!=null&&!SameId(before.MicrophoneId,expectedEndpointId)) {
-                        before.Error=AddError(before.Error,"麦克风绑定或设备已改变，未更改静音状态。");
+                        before.Error=JoinMessages(before.Error,"麦克风绑定或设备已改变，未更改静音状态。");
                         before.OperationSucceeded=false;
                         return before;
                     }
@@ -204,8 +205,8 @@ namespace AtkBattery {
                         Check(volume.GetMute(out actualMute), "核验麦克风静音状态");
                         if (actualMute != mute) throw new InvalidOperationException("麦克风静音设置后核验不一致。");
                         AudioReading after = ReadCore(session);
+                        RequireSuccessfulRead(after);
                         if (!SameId(after.MicrophoneId,before.MicrophoneId)||after.MicrophoneMuted != mute) throw new InvalidOperationException("麦克风端点或静音重新读取后核验不一致。");
-                        after.OperationSucceeded = true;
                         return after;
                     } catch (Exception ex) {
                         string rollbackError = null;
@@ -223,9 +224,9 @@ namespace AtkBattery {
                         }
                         AudioReading after = ReadCore(session);
                         after.OperationSucceeded = false;
-                        after.Error = AddError(after.Error, Describe(ex));
+                        after.Error = JoinMessages(after.Error, Describe(ex));
                         if (attempted)
-                            after.Error = AddError(after.Error, rollbackError == null ? "已恢复原麦克风静音状态。" : rollbackError);
+                            after.Error = JoinMessages(after.Error, rollbackError == null ? "已恢复原麦克风静音状态。" : rollbackError);
                         return after;
                     } finally {
                         ReleaseCom(volumeObject);
@@ -240,6 +241,7 @@ namespace AtkBattery {
             return OnAudioThread(delegate {
                 using(var session=new AudioSession()) {
                     var before=ReadCore(session);
+                    if(!before.OperationSucceeded)return before;
                     if(DeviceSettings.Current.ExplicitAudioBindingsOnly&&!SameId(expectedEndpointId,before.SpeakerId)&&!SameId(expectedEndpointId,before.HeadsetId)){before.OperationSucceeded=false;before.Error="输出不属于当前设备绑定，未更改音量。";return before;}
                     if(!SameId(before.ConsoleOutputId,expectedEndpointId)){before.OperationSucceeded=false;before.Error="输出设备已改变，请重试。";return before;}
                     IMMDevice device=null;object native=null;float old=0;bool changed=false;
@@ -251,12 +253,13 @@ namespace AtkBattery {
                         float actual;Check(volume.GetMasterVolumeLevelScalar(out actual),"核验输出音量");
                         if(Math.Abs(actual-percent/100f)>.011f)throw new InvalidOperationException("音量读回不一致。");
                         var after=ReadCore(session);
+                        RequireSuccessfulRead(after);
                         if(!SameId(after.ConsoleOutputId,expectedEndpointId)||!after.OutputVolumePercent.HasValue||Math.Abs(after.OutputVolumePercent.Value-percent)>1)throw new InvalidOperationException("输出设备或音量已改变。");
-                        after.OperationSucceeded=true;return after;
+                        return after;
                     }catch(Exception error) {
                         string message=Describe(error);
-                        if(changed&&native!=null)try{Guid context=ChangeContext;Check(((IAudioEndpointVolume)native).SetMasterVolumeLevelScalar(old,ref context),"恢复原音量");}catch(Exception restore){message=AddError(message,Describe(restore));}
-                        var after=ReadCore(session);after.OperationSucceeded=false;after.Error=AddError(after.Error,message);return after;
+                        if(changed&&native!=null)try{Guid context=ChangeContext;Check(((IAudioEndpointVolume)native).SetMasterVolumeLevelScalar(old,ref context),"恢复原音量");}catch(Exception restore){message=JoinMessages(message,Describe(restore));}
+                        var after=ReadCore(session);after.OperationSucceeded=false;after.Error=JoinMessages(after.Error,message);return after;
                     }finally{ReleaseCom(native);ReleaseCom(device);}
                 }
             });
@@ -285,19 +288,26 @@ namespace AtkBattery {
         }
 
         static AudioReading ReadCore(AudioSession session) {
+            return ReadCore(session.Enumerate(), DeviceSettings.Current, SpeakerMemory,
+                session.DefaultOutput(Role.Console), session.DefaultOutput(Role.Multimedia), session.DefaultOutput(Role.Communications),
+                delegate(string id) { return ReadOutputVolume(session, id); },
+                delegate(string id) { return ReadMicrophoneMute(session, id); });
+        }
+
+        internal static AudioReading ReadCore(IList<AudioEndpointInfo> endpoints, AudioBindings bindings, SpeakerEndpointMemory speakerMemory,
+            string consoleOutputId, string multimediaOutputId, string communicationsOutputId,
+            Func<string, int> readOutputVolume, Func<string, bool> readMicrophoneMute) {
             var result = new AudioReading { TimestampUtc = DateTime.UtcNow, ActiveOutput = "other" };
-            var endpoints = session.Enumerate();
-            var bindings = DeviceSettings.Current;
-            result.ConsoleOutputId = session.DefaultOutput(Role.Console);
-            result.MultimediaOutputId = session.DefaultOutput(Role.Multimedia);
-            result.CommunicationsOutputId = session.DefaultOutput(Role.Communications);
+            result.ConsoleOutputId = consoleOutputId;
+            result.MultimediaOutputId = multimediaOutputId;
+            result.CommunicationsOutputId = communicationsOutputId;
             bool ambiguous, headsetAmbiguous;
             var headset = FindEndpoint(endpoints, "headset", bindings, out headsetAmbiguous);
-            var speaker = SpeakerMemory.FindSpeaker(endpoints, bindings, result.ConsoleOutputId, headset == null ? null : headset.Id, out ambiguous);
-            if (ambiguous) result.Error = AddError(result.Error, "扬声器端点不唯一，请到音频设置中绑定。");
-            if (headsetAmbiguous) result.Error = AddError(result.Error, "耳机端点不唯一，未选择。");
+            var speaker = speakerMemory.FindSpeaker(endpoints, bindings, result.ConsoleOutputId, headset == null ? null : headset.Id, out ambiguous);
+            if (ambiguous) result.BindingNotice = "扬声器端点不唯一，请到音频设置中绑定。";
+            if (headsetAmbiguous) result.BindingNotice = JoinMessages(result.BindingNotice, "耳机端点不唯一，请到音频设置中绑定。");
             var microphone = FindEndpoint(endpoints, "microphone", bindings, out ambiguous);
-            if (ambiguous) result.Error = AddError(result.Error, "麦克风端点不唯一，未选择。");
+            if (ambiguous) result.BindingNotice = JoinMessages(result.BindingNotice, "麦克风端点不唯一，请到音频设置中绑定。");
             result.SpeakerAvailable = speaker != null;
             result.HeadsetAvailable = headset != null;
             result.MicrophoneAvailable = microphone != null;
@@ -317,30 +327,50 @@ namespace AtkBattery {
             result.Devices = choices.ToArray();
             bool volumeInScope=!bindings.ExplicitAudioBindingsOnly||SameId(result.ConsoleOutputId,result.SpeakerId)||SameId(result.ConsoleOutputId,result.HeadsetId);
             if(!String.IsNullOrEmpty(result.ConsoleOutputId)&&volumeInScope) {
-                IMMDevice device=null;object native=null;
                 try {
-                    Check(session.Enumerator.GetDevice(result.ConsoleOutputId,out device),"打开当前输出设备");
-                    Guid iid=VolumeInterfaceId;Check(device.Activate(ref iid,23,IntPtr.Zero,out native),"读取输出音量接口");
-                    float scalar;Check(((IAudioEndpointVolume)native).GetMasterVolumeLevelScalar(out scalar),"读取输出音量");
-                    result.OutputVolumePercent=(int)Math.Round(Math.Max(0,Math.Min(1,scalar))*100);
+                    result.OutputVolumePercent=readOutputVolume(result.ConsoleOutputId);
                     result.VolumeEndpointId=result.ConsoleOutputId;
-                }catch(Exception){result.OutputVolumePercent=null;}
-                finally{ReleaseCom(native);ReleaseCom(device);}
+                } catch (Exception) {
+                    result.OutputVolumePercent = null;
+                    result.VolumeEndpointId = null;
+                }
             }
             if (microphone != null) {
-                IMMDevice device = null;
-                object volumeObject = null;
-                try {
-                    Check(session.Enumerator.GetDevice(microphone.Id, out device), "打开麦克风");
-                    Guid iid = VolumeInterfaceId;
-                    Check(device.Activate(ref iid, 23, IntPtr.Zero, out volumeObject), "读取麦克风音量接口");
-                    bool mute;
-                    Check(((IAudioEndpointVolume)volumeObject).GetMute(out mute), "读取麦克风静音状态");
-                    result.MicrophoneMuted = mute;
-                } catch (Exception ex) { result.Error = AddError(result.Error, Describe(ex)); }
-                finally { ReleaseCom(volumeObject); ReleaseCom(device); }
+                try { result.MicrophoneMuted = readMicrophoneMute(microphone.Id); }
+                catch (Exception ex) { result.Error = JoinMessages(result.Error, Describe(ex)); }
             }
+            result.OperationSucceeded = String.IsNullOrEmpty(result.Error);
             return result;
+        }
+
+        static int ReadOutputVolume(AudioSession session, string id) {
+            IMMDevice device = null;
+            object volumeObject = null;
+            try {
+                Check(session.Enumerator.GetDevice(id, out device), "打开当前输出设备");
+                Guid iid = VolumeInterfaceId;
+                Check(device.Activate(ref iid, 23, IntPtr.Zero, out volumeObject), "读取输出音量接口");
+                float scalar;
+                Check(((IAudioEndpointVolume)volumeObject).GetMasterVolumeLevelScalar(out scalar), "读取输出音量");
+                return (int)Math.Round(Math.Max(0, Math.Min(1, scalar)) * 100);
+            } finally { ReleaseCom(volumeObject); ReleaseCom(device); }
+        }
+
+        static bool ReadMicrophoneMute(AudioSession session, string id) {
+            IMMDevice device = null;
+            object volumeObject = null;
+            try {
+                Check(session.Enumerator.GetDevice(id, out device), "打开麦克风");
+                Guid iid = VolumeInterfaceId;
+                Check(device.Activate(ref iid, 23, IntPtr.Zero, out volumeObject), "读取麦克风音量接口");
+                bool mute;
+                Check(((IAudioEndpointVolume)volumeObject).GetMute(out mute), "读取麦克风静音状态");
+                return mute;
+            } finally { ReleaseCom(volumeObject); ReleaseCom(device); }
+        }
+
+        static void RequireSuccessfulRead(AudioReading reading) {
+            if (!reading.OperationSucceeded) throw new InvalidOperationException(reading.Error);
         }
 
         internal static AudioEndpointInfo FindEndpoint(IList<AudioEndpointInfo> endpoints, string target, out bool ambiguous) {
@@ -447,7 +477,7 @@ namespace AtkBattery {
 
         internal static bool SameId(string left, string right) { return String.Equals(left, right, StringComparison.OrdinalIgnoreCase); }
         static bool Exact(string left, string right) { return String.Equals(left, right, StringComparison.OrdinalIgnoreCase); }
-        static string AddError(string current, string next) { return String.IsNullOrEmpty(current) ? next : current + "；" + next; }
+        static string JoinMessages(string current, string next) { return String.IsNullOrEmpty(current) ? next : current + "；" + next; }
         static string Describe(Exception ex) {
             var com = ex as COMException;
             return com == null ? ex.Message : ex.Message + " (0x" + com.ErrorCode.ToString("X8") + ")";

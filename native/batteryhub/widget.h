@@ -27,6 +27,8 @@ struct FoliaWidgetState {
     bool liked = false;
     int loopMode = 0;   // 0 = off (顺序播放), 1 = all (列表循环), 2 = one (单曲循环)
     std::wstring title;
+    std::wstring prevTitle;
+    std::wstring nextTitle;
 };
 
 namespace widget {

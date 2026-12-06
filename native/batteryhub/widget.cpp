@@ -1132,9 +1132,12 @@ std::wstring ActiveTipText(HWND h) {
     else {
         for (const auto& m : g_mirrors) if (m.wnd == h) { foliaId = m.hover ? m.hoverFoliaId : 0; break; }
     }
-    if (foliaId == 1) return g_folia.title.empty() ? L"切换上一首歌" : (L"切换上一首歌：" + g_folia.title);
-    if (foliaId == 2) return g_folia.playing ? L"暂停" : L"播放";
-    if (foliaId == 3) return g_folia.title.empty() ? L"切换下一首歌" : (L"切换下一首歌：" + g_folia.title);
+    if (foliaId == 1) return g_folia.prevTitle.empty() ? L"切换上一首歌" : (L"切换上一首歌：" + g_folia.prevTitle);
+    if (foliaId == 2) {
+        std::wstring action = g_folia.playing ? L"暂停" : L"播放";
+        return g_folia.title.empty() ? action : (action + L"：" + g_folia.title);
+    }
+    if (foliaId == 3) return g_folia.nextTitle.empty() ? L"切换下一首歌" : (L"切换下一首歌：" + g_folia.nextTitle);
     if (foliaId == 4 || foliaId == 5) return L"音乐设置";
     if (foliaId == 6) return g_folia.loopMode == 1 ? L"播放模式：列表循环" : (g_folia.loopMode == 2 ? L"播放模式：单曲循环" : L"播放模式：顺序播放");
     return g_tipText;
@@ -1402,7 +1405,7 @@ void SetLightTheme(bool light) {
 
 void SetFolia(const FoliaWidgetState& folia) {
     bool visualSame = (g_folia.mode == folia.mode && g_folia.playing == folia.playing && g_folia.liked == folia.liked && g_folia.loopMode == folia.loopMode);
-    if (visualSame && g_folia.title == folia.title) return;
+    if (visualSame && g_folia.title == folia.title && g_folia.prevTitle == folia.prevTitle && g_folia.nextTitle == folia.nextTitle) return;
     FoliaWidgetState prev = g_folia;
     g_folia = folia;
     UpdateAllTips();

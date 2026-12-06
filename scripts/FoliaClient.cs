@@ -33,6 +33,8 @@ namespace AtkBattery {
         [DataMember(Name="title")] public string Title;
         [DataMember(Name="artist")] public string Artist;
         [DataMember(Name="album")] public string Album;
+        [DataMember(Name="prevTitle")] public string PrevTitle;
+        [DataMember(Name="nextTitle")] public string NextTitle;
         [DataMember(Name="coverUrl")] public string CoverUrl;
         [DataMember(Name="position")] public double Position;
         [DataMember(Name="duration")] public double Duration;
@@ -47,7 +49,7 @@ namespace AtkBattery {
         internal bool IsPlaying {get{return String.Equals(State,"playing",StringComparison.OrdinalIgnoreCase);}}
         internal int VolumePercent {get{return Math.Max(0,Math.Min(100,(int)Math.Round(Volume*100.0)));}}
         internal string LoopLabel {get{return Loop=="one"?"单曲循环":Loop=="all"?"列表循环":"顺序播放";}}
-        internal string Signature {get{return (Connected?"1":"0")+"|"+(ClientAlive?"1":"0")+"|"+(State??"")+"|"+(Title??"")+"|"+(Artist??"")+"|"+(Liked?"1":"0")+"|"+(Muted?"1":"0")+"|"+(Loop??"")+"|"+VolumePercent+"|"+((int)Math.Round(Position))+"|"+((int)Math.Round(Duration))+"|"+(CurrentLyric??"")+"|"+(NextLyric??"");}}
+        internal string Signature {get{return (Connected?"1":"0")+"|"+(ClientAlive?"1":"0")+"|"+(State??"")+"|"+(Title??"")+"|"+(Artist??"")+"|"+(PrevTitle??"")+"|"+(NextTitle??"")+"|"+(Liked?"1":"0")+"|"+(Muted?"1":"0")+"|"+(Loop??"")+"|"+VolumePercent+"|"+((int)Math.Round(Position))+"|"+((int)Math.Round(Duration))+"|"+(CurrentLyric??"")+"|"+(NextLyric??"");}}
     }
     [DataContract] internal sealed class FoliaQueueItem {
         [DataMember(Name="index")] public int Index;
@@ -155,6 +157,8 @@ namespace AtkBattery {
         bool foliaRunning;
         DateTime lastProcessCheck=DateTime.MinValue;
         DateTime lastDeployAttempt=DateTime.MinValue;
+        DateTime lastQueueFallbackCheck=DateTime.MinValue;
+        string lastTrackKey;
         internal FoliaClient(Action changedCallback) {
             onChanged=changedCallback;
         }
@@ -282,11 +286,25 @@ namespace AtkBattery {
                 if(FoliaBridgeInstaller.IsFoliaInstalled())FoliaBridgeInstaller.EnsureBridgeInstalled();
             }
             FoliaState nextState=null;
+            FoliaQueueSnapshot fallbackQueue=null;
             if(running){
                 var info=ReadBridgeInfo();
                 if(info!=null){
                     try{nextState=GetJson<FoliaState>(info,"/state");}
                     catch{nextState=null;}
+                    if(nextState!=null&&nextState.Connected&&nextState.PrevTitle==null&&nextState.NextTitle==null){
+                        string trackKey=(nextState.Title??"")+"|"+(nextState.Artist??"")+"|"+(nextState.Loop??"");
+                        FoliaQueueSnapshot cachedQueue;
+                        lock(gate){cachedQueue=queue;}
+                        if(cachedQueue==null||trackKey!=lastTrackKey||(now-lastQueueFallbackCheck).TotalSeconds>=5){
+                            lastTrackKey=trackKey;
+                            lastQueueFallbackCheck=now;
+                            try{fallbackQueue=GetJson<FoliaQueueSnapshot>(info,"/queue",800);}
+                            catch{fallbackQueue=null;}
+                            if(fallbackQueue!=null)cachedQueue=fallbackQueue;
+                        }
+                        FillAdjacentFromQueue(nextState,cachedQueue);
+                    }
                 }
             }
             bool changed=false;
@@ -295,10 +313,35 @@ namespace AtkBattery {
                 string nextSig=(running?"1":"0")+"|"+(nextState==null?"":nextState.Signature);
                 foliaRunning=running;
                 state=nextState;
-                if(!running){queue=null;lyrics=null;}
+                if(fallbackQueue!=null)queue=fallbackQueue;
+                if(!running){queue=null;lyrics=null;lastTrackKey=null;}
                 changed=prevSig!=nextSig;
             }
             if(changed&&!disposed&&onChanged!=null)onChanged();
+        }
+        static string FormatQueueTrack(FoliaQueueItem item) {
+            if(item==null||String.IsNullOrEmpty(item.Title))return "";
+            return String.IsNullOrEmpty(item.Artist)?item.Title:(item.Title+" - "+item.Artist);
+        }
+        static void FillAdjacentFromQueue(FoliaState target,FoliaQueueSnapshot snapshot) {
+            if(target==null||snapshot==null||snapshot.Items==null||snapshot.Items.Length==0)return;
+            int total=snapshot.Total>0?snapshot.Total:snapshot.Items.Length;
+            int currentIndex=snapshot.CurrentIndex;
+            if(currentIndex<0){
+                foreach(var item in snapshot.Items){if(item!=null&&item.Current){currentIndex=item.Index;break;}}
+            }
+            if(total<=1||currentIndex<0)return;
+            bool sequential=String.Equals(target.Loop,"off",StringComparison.OrdinalIgnoreCase);
+            int prevIdx=currentIndex>0?currentIndex-1:(sequential?-1:total-1);
+            int nextIdx=currentIndex+1<total?currentIndex+1:(!sequential&&currentIndex==total-1?0:-1);
+            string prevText="",nextText="";
+            foreach(var item in snapshot.Items){
+                if(item==null)continue;
+                if(prevIdx>=0&&item.Index==prevIdx)prevText=FormatQueueTrack(item);
+                if(nextIdx>=0&&item.Index==nextIdx)nextText=FormatQueueTrack(item);
+            }
+            target.PrevTitle=prevText;
+            target.NextTitle=nextText;
         }
         internal void SendCommand(string action,string rawJsonValue=null) {
             if(disposed||String.IsNullOrEmpty(action))return;

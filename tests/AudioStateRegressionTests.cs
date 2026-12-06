@@ -1,6 +1,8 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Reflection;
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
 using System.Windows.Forms;
@@ -39,6 +41,77 @@ static class AudioStateRegressionTests {
     }
     static bool ControlsDisabled(TrayContext context){
         return PopupPages.Build(context,new PopupNavigation {Page=PopupPage.Audio},true).TrueForAll(delegate(PopupControl row){return row.Id!=100&&row.Id!=101&&row.Id!=102&&row.Id!=240||!row.Enabled;});
+    }
+    static AudioReading ReadWithAmbiguity(bool duplicateHeadset=false,bool duplicateMic=false,bool failVolume=false,bool failMute=false){
+        var endpoints=new List<AudioEndpointInfo> {
+            new AudioEndpointInfo {Id="speaker-1",Name="Desk speakers",Flow=0,FormFactor=1},
+            new AudioEndpointInfo {Id="speaker-2",Name="Monitor speakers",Flow=0,FormFactor=1},
+            new AudioEndpointInfo {Id="headset",Name="Headset",Flow=0,FormFactor=3},
+            new AudioEndpointInfo {Id="mic",Name="Microphone",InterfaceName="HyperX Cloud Alpha Wireless",Flow=1}
+        };
+        if(duplicateHeadset)endpoints.Add(new AudioEndpointInfo {Id="headset-2",Flow=0,FormFactor=3});
+        if(duplicateMic)endpoints.Add(new AudioEndpointInfo {Id="mic-2",InterfaceName="HyperX Cloud Alpha Wireless",Flow=1});
+        var bindings=new AudioBindings {HeadsetEndpointId=duplicateHeadset?null:"headset"};
+        return AudioControl.ReadCore(endpoints,bindings,new SpeakerEndpointMemory(),"headset","headset",null,
+            delegate(string id){if(failVolume)throw new COMException("Fake volume read failed",unchecked((int)0x80004005));return 50;},
+            delegate(string id){if(failMute)throw new COMException("Fake mute read failed",unchecked((int)0x80004005));return false;});
+    }
+    static void BindingAmbiguityKeepsOtherControls(){
+        var ambiguous=ReadWithAmbiguity();
+        Check(ambiguous.OperationSucceeded&&!ambiguous.OutcomeUnknown&&ambiguous.Error==null,"unresolved speaker is a successful read with no operation error");
+        Check(!ambiguous.SpeakerAvailable&&ambiguous.SpeakerId==null&&ambiguous.BindingNotice.Contains("扬声器端点不唯一"),"speaker ambiguity has no selected endpoint and retains a binding notice");
+        var allAmbiguous=ReadWithAmbiguity(duplicateHeadset:true,duplicateMic:true);
+        Check(allAmbiguous.OperationSucceeded&&allAmbiguous.Error==null&&!allAmbiguous.HeadsetAvailable&&allAmbiguous.HeadsetId==null&&!allAmbiguous.MicrophoneAvailable&&allAmbiguous.MicrophoneId==null&&allAmbiguous.BindingNotice.Contains("耳机端点不唯一")&&allAmbiguous.BindingNotice.Contains("麦克风端点不唯一"),"headset and microphone ambiguity also leave the snapshot successful");
+        Check(allAmbiguous.VolumeEndpointId=="headset"&&allAmbiguous.OutputVolumePercent==50,"current output volume is independent of unresolved roles");
+        var failedMute=ReadWithAmbiguity(failMute:true);
+        Check(!failedMute.OperationSucceeded&&failedMute.MicrophoneMuted==null&&failedMute.Error.Contains("0x80004005")&&failedMute.BindingNotice==ambiguous.BindingNotice,"a real microphone read error is separate from the binding notice");
+        var failedVolume=ReadWithAmbiguity(failVolume:true);
+        Check(failedVolume.OperationSucceeded&&!failedVolume.OutcomeUnknown&&failedVolume.Error==null&&failedVolume.OutputVolumePercent==null&&failedVolume.VolumeEndpointId==null,"an unsupported volume interface only makes volume unavailable");
+
+        var response=AudioBrokerClient.Decode<AudioResponse>(AudioBrokerClient.Encode(new AudioResponse {Id=1,Reading=ambiguous}));
+        ambiguous=response.Reading;
+        Check(ambiguous.OperationSucceeded&&!ambiguous.OutcomeUnknown&&ambiguous.Error==null&&ambiguous.BindingNotice==failedMute.BindingNotice,"broker JSON preserves binding notice separately from operation status");
+        DeviceSettings.UseTransientConfiguration(new AudioBindings {HeadsetEndpointId="headset"});
+        using(var reconcileEntered=new ManualResetEvent(false))using(var releaseReconcile=new ManualResetEvent(false)){
+            TrayContext context=null;int reads=0,writes=0;AudioCommand lastWrite=null;
+            try {
+                context=Context(delegate(AudioCommand command){
+                    if(command.Operation=="read"){
+                        int count=Interlocked.Increment(ref reads);
+                        if(count==1)return failedMute;
+                        if(count==3){reconcileEntered.Set();Wait(releaseReconcile);return failedVolume;}
+                        return ambiguous;
+                    }
+                    lastWrite=command;
+                    int countWritten=Interlocked.Increment(ref writes);
+                    if(countWritten==4){var failure=ReadWithAmbiguity();failure.OperationSucceeded=false;failure.OutcomeUnknown=true;failure.Error="Fake write failed";return failure;}
+                    return ambiguous;
+                });
+                Pump(delegate{return reads==1&&!context.IsAudioBusy;});
+                Check(context.GetFeedback().AudioBlocked&&!context.AudioControlsAvailable&&ControlsDisabled(context),"real read failure blocks every audio control even when output volume was read");
+                context.RefreshAudioDevices();Pump(delegate{return reads==2&&!context.IsAudioBusy;});
+                var feedback=context.GetFeedback();
+                Check(context.AudioControlsAvailable&&!feedback.AudioBlocked&&feedback.AudioFailure==null,"successful read with ambiguity clears the reconcile block and read failure banner");
+                string status=context.BuildStatusJson();
+                Check(status.Contains("\"bindingNotice\":\""+ambiguous.BindingNotice+"\"")&&status.Contains("\"audioReconcilePending\":false")&&context.DiagnosticSummary().Contains(ambiguous.BindingNotice),"status JSON and copied diagnostics retain the binding notice without a reconcile flag");
+                var rows=PopupPages.Build(context,new PopupNavigation {Page=PopupPage.Audio},true);
+                foreach(int id in new[]{100,101,102,240})Check(rows.Find(delegate(PopupControl row){return row.Id==id;}).Enabled==(id!=100),"audio row "+id+" reflects only its own availability");
+                context.SelectAudioOutput("speaker");Check(!context.IsAudioBusy&&writes==0,"ambiguous speaker cannot dispatch a write");
+                context.SelectAudioOutput("headset");Pump(delegate{return writes==1&&!context.IsAudioBusy;});
+                Check(lastWrite.Operation=="output"&&lastWrite.Endpoint=="headset","available headset remains selectable");
+                context.ToggleMicrophoneMute();Pump(delegate{return writes==2&&!context.IsAudioBusy;});
+                Check(lastWrite.Operation=="mute"&&lastWrite.Endpoint=="mic"&&lastWrite.Mute,"available microphone still accepts mute");
+                context.SelectOutputVolume("headset",65);Pump(delegate{return writes==3&&!context.IsAudioBusy;});
+                Check(lastWrite.Operation=="volume"&&lastWrite.Endpoint=="headset"&&lastWrite.Percent==65,"current output still accepts volume changes");
+                context.SelectOutputVolume("headset",70);Pump(delegate{return reconcileEntered.WaitOne(0);});
+                Check(context.GetFeedback().AudioBlocked&&!context.AudioControlsAvailable&&ControlsDisabled(context),"failed write blocks controls until a new read completes");
+                context.ToggleMicrophoneMute();context.SelectAudioOutput("headset");context.SelectOutputVolume("headset",75);
+                releaseReconcile.Set();Pump(delegate{return !context.IsAudioBusy;});
+                Check(writes==4&&context.AudioControlsAvailable&&!context.GetFeedback().AudioBlocked&&context.GetFeedback().AudioFailure=="Fake write failed","failed write drops new commands and only a fresh read restores controls");
+                rows=PopupPages.Build(context,new PopupNavigation {Page=PopupPage.Audio},true);
+                Check(!rows.Find(delegate(PopupControl row){return row.Id==240;}).Enabled&&rows.Find(delegate(PopupControl row){return row.Id==101;}).Enabled&&rows.Find(delegate(PopupControl row){return row.Id==102;}).Enabled,"volume read failure leaves the slider disabled and preserves headset and microphone controls");
+            } finally {releaseReconcile.Set();if(context!=null)context.ExitThread();}
+        }
     }
     static void EmptyAndFailedSnapshots(){
         DeviceSettings.UseTransientConfiguration(Bindings("A"));
@@ -181,7 +254,7 @@ static class AudioStateRegressionTests {
         if(args.Length==1&&args[0]=="--audio-broker"){FakeBroker();return 0;}
         var current=typeof(DeviceSettings).GetField("current",BindingFlags.NonPublic|BindingFlags.Static);object previous=current.GetValue(null);
         try {
-            EmptyAndFailedSnapshots();QueuedActionsAreCancelled();
+            BindingAmbiguityKeepsOtherControls();EmptyAndFailedSnapshots();QueuedActionsAreCancelled();
             foreach(string operation in new[]{"mute","output","volume"})StartedActionKeepsItsTarget(operation);
             BrokerCapturesBeforeWaiting(false);BrokerCapturesBeforeWaiting(true);
             DeviceScopesStayIndependent();

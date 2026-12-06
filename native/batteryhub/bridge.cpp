@@ -26,6 +26,8 @@ struct FoliaReading {
     int liked;
     int loopMode;
     wchar_t title[128];
+    wchar_t prevTitle[128];
+    wchar_t nextTitle[128];
 };
 
 extern "C" __declspec(dllexport) int TaskbarDetectBrand(const wchar_t* provider, int vid, const wchar_t* name, int kind) {
@@ -83,6 +85,8 @@ extern "C" __declspec(dllexport) BOOL TaskbarSetFolia(const FoliaReading* folia)
         state.liked = folia->liked != 0;
         state.loopMode = folia->loopMode;
         state.title.assign(folia->title, wcsnlen(folia->title, 128));
+        state.prevTitle.assign(folia->prevTitle, wcsnlen(folia->prevTitle, 128));
+        state.nextTitle.assign(folia->nextTitle, wcsnlen(folia->nextTitle, 128));
     }
     widget::SetFolia(state);
     return widget::Reposition();
